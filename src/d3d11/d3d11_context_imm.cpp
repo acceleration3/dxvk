@@ -400,10 +400,13 @@ namespace dxvk {
         }
       }
 
-      if (doInvalidatePreserve) {
-        auto srcPtr = pResource->GetMapPtr();
+      auto srcPtr = pResource->GetMapPtr();
+      Rc<DxvkResourceAllocation> dstSlice;
 
-        auto dstSlice = pResource->DiscardSlice(nullptr);
+      if (doInvalidatePreserve)
+        dstSlice = pResource->DiscardSlice(nullptr);
+
+      if (dstSlice) {
         auto dstPtr = dstSlice->mapPtr();
 
         EmitCs([
@@ -503,9 +506,14 @@ namespace dxvk {
       Rc<DxvkImage> mappedImage = pResource->GetImage();
 
       if (MapType == D3D11_MAP_WRITE_DISCARD) {
+        auto storage = pResource->DiscardStorage();
+
+        if (unlikely(!storage))
+          return E_OUTOFMEMORY;
+
         EmitCs([
           cImage = std::move(mappedImage),
-          cStorage = pResource->DiscardStorage()
+          cStorage = std::move(storage)
         ] (DxvkContext* ctx) {
           ctx->invalidateImage(cImage, Rc<DxvkResourceAllocation>(cStorage), VK_IMAGE_LAYOUT_PREINITIALIZED);
         });
@@ -585,11 +593,19 @@ namespace dxvk {
         doFlags = 0;
       }
 
+      Rc<DxvkResourceAllocation> srcSlice;
+      Rc<DxvkResourceAllocation> dstSlice;
+
+      if (doFlags & DoInvalidate) {
+        srcSlice = pResource->GetMappedSlice(Subresource);
+        dstSlice = pResource->DiscardSlice(Subresource);
+
+        if (unlikely(!dstSlice))
+          doFlags = DoWait;
+      }
+
       if (doFlags & DoInvalidate) {
         VkDeviceSize bufferSize = mappedBuffer->info().size;
-
-        auto srcSlice = pResource->GetMappedSlice(Subresource);
-        auto dstSlice = pResource->DiscardSlice(Subresource);
 
         auto srcPtr = srcSlice->mapPtr();
         auto dstPtr = dstSlice->mapPtr();
@@ -620,7 +636,12 @@ namespace dxvk {
     }
 
     // Mark the subresource as successfully mapped
-    pResource->NotifyMap(Subresource, MapType);
+    try {
+      pResource->NotifyMap(Subresource, MapType);
+    } catch (const DxvkOutOfMemoryError& e) {
+      Logger::err(e.message());
+      return E_OUTOFMEMORY;
+    }
 
     if (pMappedResource) {
       pMappedResource->pData      = pResource->GetMapPtr(Subresource, layout.Offset);
@@ -753,6 +774,12 @@ namespace dxvk {
 
     if (likely(CopyFlags != D3D11_COPY_NO_OVERWRITE)) {
       auto bufferSlice = pDstBuffer->DiscardSlice(&m_allocationCache);
+
+      if (unlikely(!bufferSlice)) {
+        m_device->markOutOfMemory();
+        return;
+      }
+
       mapPtr = bufferSlice->mapPtr();
 
       EmitCs([
