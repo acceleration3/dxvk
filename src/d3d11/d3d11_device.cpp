@@ -2455,13 +2455,42 @@ namespace dxvk {
           flags2 |= D3D11_FORMAT_SUPPORT2_TILED;
       }
 
-      flags1 |= D3D11_FORMAT_SUPPORT_MIP
-             |  D3D11_FORMAT_SUPPORT_CAST_WITHIN_BIT_LAYOUT;
+      // accel-virt: a device may have a format for images of one mip level
+      // and one layer only (NVIDIA's R32G32B32 formats, which it has with
+      // linear tiling). Reported with mips and cubes all the same, an
+      // application was told a mipped texture array existed that the device
+      // had refused to make.
+      bool layered = fmtProperties->flags.test(DxvkFormatFlag::MultiPlane);
+
+      for (VkImageTiling tiling : { VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_TILING_LINEAR }) {
+        if (layered)
+          break;
+
+        DxvkFormatQuery limitQuery = { };
+        limitQuery.format = fmtMapping.Format;
+        limitQuery.type = VK_IMAGE_TYPE_2D;
+        limitQuery.tiling = tiling;
+        limitQuery.usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+
+        // A texture is made with optimal tiling where the device has it,
+        // so the limits of the first tiling it has are the texture's.
+        if (auto limits = m_dxvkDevice->getFormatLimits(limitQuery)) {
+          layered = limits->maxMipLevels > 1u;
+          break;
+        }
+      }
+
+      flags1 |= D3D11_FORMAT_SUPPORT_CAST_WITHIN_BIT_LAYOUT;
+
+      if (layered)
+        flags1 |= D3D11_FORMAT_SUPPORT_MIP;
 
       // Format can be read 
       if (imgFeatures & VK_FORMAT_FEATURE_2_SAMPLED_IMAGE_BIT) {
-        flags1 |= D3D11_FORMAT_SUPPORT_TEXTURECUBE
-               |  D3D11_FORMAT_SUPPORT_SHADER_LOAD
+        if (layered)
+          flags1 |= D3D11_FORMAT_SUPPORT_TEXTURECUBE;
+
+        flags1 |= D3D11_FORMAT_SUPPORT_SHADER_LOAD
                |  D3D11_FORMAT_SUPPORT_SHADER_GATHER
                |  D3D11_FORMAT_SUPPORT_SHADER_SAMPLE
                |  D3D11_FORMAT_SUPPORT_VIDEO_PROCESSOR_INPUT;
@@ -2475,8 +2504,10 @@ namespace dxvk {
       // Format is a color format that can be used for rendering
       if (imgFeatures & VK_FORMAT_FEATURE_2_COLOR_ATTACHMENT_BIT) {
         flags1 |= D3D11_FORMAT_SUPPORT_RENDER_TARGET
-               |  D3D11_FORMAT_SUPPORT_MIP_AUTOGEN
                |  D3D11_FORMAT_SUPPORT_VIDEO_PROCESSOR_OUTPUT;
+
+        if (layered)
+          flags1 |= D3D11_FORMAT_SUPPORT_MIP_AUTOGEN;
         
         if (m_dxvkDevice->features().core.features.logicOp)
           flags2 |= D3D11_FORMAT_SUPPORT2_OUTPUT_MERGER_LOGIC_OP;
