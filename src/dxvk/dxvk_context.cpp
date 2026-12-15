@@ -1051,6 +1051,19 @@ namespace dxvk {
           srcName ? srcName : "unknown", ")").c_str()));
     }
 
+    // accel-virt: no driver makes texel buffer views of a three-component
+    // format, so a copy between two staging textures of a 96-bit format
+    // (R32G32B32) copied nothing. Its texels are three 32-bit words in a
+    // row, and are copied as that.
+    if (elementSize == 12) {
+      elementSize = 4;
+      dstOffset.x *= 3;
+      dstSize.width *= 3;
+      srcOffset.x *= 3;
+      srcSize.width *= 3;
+      extent.width *= 3;
+    }
+
     // We'll use texel buffer views with an appropriately
     // sized integer format to perform the copy
     VkFormat format = VK_FORMAT_UNDEFINED;
@@ -1060,7 +1073,6 @@ namespace dxvk {
       case  2: format = VK_FORMAT_R16_UINT; break;
       case  4: format = VK_FORMAT_R32_UINT; break;
       case  8: format = VK_FORMAT_R32G32_UINT; break;
-      case 12: format = VK_FORMAT_R32G32B32_UINT; break;
       case 16: format = VK_FORMAT_R32G32B32A32_UINT; break;
     }
 
