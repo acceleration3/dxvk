@@ -1593,6 +1593,12 @@ namespace dxvk {
       desiredSize /= 2u;
     }
 
+    // Regular chunk sizes are powers of two, so the smallest one that fits
+    // can be almost twice as large as the resource. If there is no room for
+    // it, there may still be room for the resource itself.
+    if (!chunk.memory)
+      chunk = allocateDeviceMemory(type, properties, align(requiredSize, DxvkPageAllocator::PageSize), nullptr);
+
     if (!chunk.memory)
       return false;
 
